@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ASMR MOON 防误点广告
 // @namespace    https://github.com/yunfengy7-cpu/asmrmoon-anti-ad
-// @version      1.0.0
+// @version      1.0.1
 // @description  阻止 asmrmoon.com 的全屏透明遮罩、脚本触发的跨站跳转和乱弹窗，保留播放器、站内导航，以及页面里写明的小广告。
 // @author       ユリスキ
 // @match        http://asmrmoon.com/*
@@ -25,9 +25,12 @@
  * 这类网络常见的另一种格式是：任意一次点击都调用 window.open，或把 location 换成广告地址。
  *
  * 这里分三层处理，尽量只打掉“偷点击”：
- * 1. 拆掉 #root 外面的全屏透明 / 超高 z-index 遮罩。播放器和菜单都在 #root 里，不动。
+ * 1. 拆掉 #root 外面的全屏透明 / 超高 z-index 遮罩。播放器（.audio-player-overlay）
+ *    和 Hope UI 传送到 body 上的对话框（登录后的本地设置、抽屉、菜单）留着。
  * 2. 用 Navigation API 取消非用户发起的跨站跳转。站内路由、返回、刷新，以及你真正点到的链接都放行。
- * 3. 拦截对不上这次点击目标的 window.open，避免 popunder。页脚小横幅本身仍可点击。
+ * 3. 拦截打到站外、又对不上这次点击目标的 window.open，避免 popunder。
+ *    本站地址放行：顶栏「manage panel」用 window.open 打开 /@login 或 /@manage，
+ *    「Continue with Google」用 window.open 打开本站 /api/auth/sso。页脚小横幅本身仍可点击。
  *
  * 必须 @grant none：这样脚本和页面共用同一个 window，钩子才能套住广告脚本。
  */
@@ -171,12 +174,41 @@
     return tiny || zIndex >= 999999;
   }
 
+  // Hope / AList 自己的浮层。类名来自站点打包后的 DOM（hope-modal、hope-drawer，以及本地设置和评论抽屉）。
+  var SITE_CHROME = [
+    '.hope-modal__overlay',
+    '.hope-modal__content-container',
+    '.hope-modal__content',
+    '.hope-drawer__overlay',
+    '.hope-drawer__content-container',
+    '.hope-drawer__content',
+    '.hope-menu__content',
+    '.hope-popover__content',
+    '.hope-select__content',
+    '.local-settings-overlay',
+    '.local-settings-modal',
+    '.comment-drawer',
+    '.comment-scrim',
+  ].join(',');
+
+  function isSiteChrome(el) {
+    return !!(el.closest && el.closest(SITE_CHROME));
+  }
+
   function isClickLayer(el) {
     if (!el || el.nodeType !== 1) return false;
     if (el === document.body || el === document.documentElement || el.id === 'root') return false;
     // 播放器是传送到 body 上的，不在 #root 里。它自己会铺满视口而且背景透明，
     // 迷你条收起时尤其像一层遮罩，但类名是站点自己的，不能拆。
     if (el.closest && el.closest('.audio-player-overlay')) return false;
+    // 本地设置、搜索、抽屉这些是 Hope UI 传送到 body 上的。遮罩和内容容器会
+    // position:fixed 铺满视口，内容容器背景还是透明的，打开动画里遮罩透明度也接近 0。
+    // 它们的 z-index 在一千多。广告脚本用的是接近 2147483647 的层级，那种仍要拆。
+    if (isSiteChrome(el)) {
+      var chromeStyle = getComputedStyle(el);
+      var chromeZ = parseInt(chromeStyle.zIndex, 10);
+      if (isNaN(chromeZ) || chromeZ < 999999) return false;
+    }
 
     var inApp = el.closest && el.closest('#root');
     if (inApp && !inlineLooksLikeLayer(el)) {
@@ -444,7 +476,10 @@
       var allowed = false;
       if (raw && raw !== 'about:blank') {
         try {
-          allowed = intentMatches(raw);
+          // 本站 window.open 是正常界面：顶栏按钮用 "_self" 打开 /@login 和 /@manage，
+          // Google 登录弹出本站 /api/auth/sso（再由服务器 302 到 Google）。
+          // 站外地址仍然必须和刚点的链接一致，about:blank 的 popunder 继续拦住。
+          allowed = isSameSite(raw) || intentMatches(raw);
         } catch (e) {
           allowed = false;
         }
