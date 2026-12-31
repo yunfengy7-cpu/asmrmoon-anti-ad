@@ -1,13 +1,17 @@
 // ==UserScript==
 // @name         ASMR MOON 防误点广告
 // @namespace    https://github.com/yunfengy7-cpu/asmrmoon-anti-ad
-// @version      1.0.2
-// @description  阻止 asmrmoon.com 的全屏透明遮罩、脚本触发的跨站跳转和乱弹窗，保留播放器、站内导航，以及页面里写明的小广告。
+// @version      1.0.3
+// @description  阻止 asmrmoon.com 与 pawchive.pw 的全屏透明遮罩、脚本触发的跨站跳转和乱弹窗，保留正常导航、播放器与功能按钮。
 // @author       ユリスキ
 // @match        http://asmrmoon.com/*
 // @match        https://asmrmoon.com/*
 // @match        http://*.asmrmoon.com/*
 // @match        https://*.asmrmoon.com/*
+// @match        http://pawchive.pw/*
+// @match        https://pawchive.pw/*
+// @match        http://*.pawchive.pw/*
+// @match        https://*.pawchive.pw/*
 // @run-at       document-start
 // @noframes
 // @grant        none
@@ -19,10 +23,9 @@
 // ==/UserScript==
 
 /*
- * asmrmoon.com 的页面主体是 AList（列表在 #root 里，播放器是挂到 body 上的 .audio-player-overlay）。
- * 广告是页脚插入的第三方脚本（polished-hook.com / clckd），支持普通 300×250 横幅、
- * 全屏层，以及在任意点击上通过 window.open / location / 动态 <a>.click() /
- * <form>.submit() / 隐藏 iframe.contentWindow.open 跳转到广告地址。
+ * 支持站点：asmrmoon.com（AList + polished-hook.com / clckd）、pawchive.pw（Kemono/HTMX + Clickadu data-clocid）。
+ * 共同特点是页脚/头部插入第三方广告脚本，通过全屏层或在任意点击上调用
+ * window.open / location / 动态 <a>.click() / <form>.submit() / 隐藏 iframe.contentWindow.open 跳转到广告地址。
  *
  * 必须 @grant none：这样脚本和页面共用同一个 window，钩子才能套住广告脚本。
  */
@@ -63,12 +66,20 @@
     }
   }
 
+  function getBaseDomain(host) {
+    var parts = String(host || '').toLowerCase().split('.').filter(Boolean);
+    if (parts.length <= 2) return parts.join('.');
+    return parts.slice(-2).join('.');
+  }
+
+  var SITE_DOMAIN = getBaseDomain(location.hostname);
+
   function isSameSite(url) {
     try {
       var parsed = new URL(url, location.href);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-      var host = parsed.hostname;
-      return host === location.hostname || host === 'asmrmoon.com' || host.endsWith('.asmrmoon.com');
+      var host = parsed.hostname.toLowerCase();
+      return host === location.hostname.toLowerCase() || host === SITE_DOMAIN || host.endsWith('.' + SITE_DOMAIN);
     } catch (e) {
       return false;
     }
@@ -155,9 +166,9 @@
   function isThirdPartyLink(el) {
     var raw = el.tagName === 'IFRAME' ? el.src || el.getAttribute('src') || '' : el.href || '';
     if (!raw) return false;
-    var host = hostnameOf(raw);
+    var host = hostnameOf(raw).toLowerCase();
     if (!host) return false;
-    return host !== location.hostname && host !== 'asmrmoon.com' && !host.endsWith('.asmrmoon.com');
+    return host !== location.hostname.toLowerCase() && host !== SITE_DOMAIN && !host.endsWith('.' + SITE_DOMAIN);
   }
 
   function inlineLooksLikeLayer(el) {
@@ -279,6 +290,11 @@
     if (!el || el.nodeType !== 1 || el.id === 'root') return false;
     // clckd 只是广告网络的站点标记，拆掉它不等于拆掉遮罩，不要记进“刚刚拆过层”的时间窗。
     if (el.tagName === 'META' && /^clckd$/i.test(el.getAttribute('name') || '')) {
+      el.remove();
+      return false;
+    }
+    if (el.tagName === 'SCRIPT' && el.hasAttribute && el.hasAttribute('data-clocid')) {
+      log('移除 Clickadu 广告脚本标签', el.getAttribute('src') || '');
       el.remove();
       return false;
     }
@@ -675,7 +691,9 @@
     var createsLinkOrForm = /createElement\s*\(\s*['"](a|form)['"]\s*\)/i.test(source) &&
       /(\.click\s*\(|\.submit\s*\(|dispatchEvent\s*\()/.test(source);
     if (!opensPopup && !assignsLocation && !createsLinkOrForm) return false;
-    var mentionsOffsite = /https?:\/\/(?!([a-z0-9-]+\.)*asmrmoon\.com\b)/i.test(source);
+    var escapedDomain = SITE_DOMAIN.replace(/\./g, '\\.');
+    var offsiteRe = new RegExp('https?:\\/\\/(?!([a-z0-9-]+\\.)*' + escapedDomain + '\\b)', 'i');
+    var mentionsOffsite = offsiteRe.test(source);
     return opensPopup || createsLinkOrForm || mentionsOffsite;
   }
 
@@ -745,5 +763,5 @@
   installNavigationGuard();
   installClickGuard();
   startObserver();
-  log('已启用 v1.0.2');
+  log('已启用 v1.0.3');
 })();
